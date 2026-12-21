@@ -1,10 +1,19 @@
 -- Che Gelato! ByDotCom | foundation 001
 -- Original schema; independent of external application code.
--- Target: fresh Supabase PostgreSQL 17 project. NOT applied to production.
+-- Target: fresh Neon PostgreSQL 18 with Managed Better Auth.
+-- Server-only role: the trusted backend must verify the Neon session, then SET LOCAL ROLE chegelato_reader and set_config('chegelato.actor_id', verified UUID, true) in the SAME transaction.
+-- Never expose a DB credential or accept actor_id from client input. No Data API grants or browser writes.
 BEGIN;
+CREATE ROLE chegelato_reader NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+GRANT chegelato_reader TO CURRENT_USER;
 CREATE SCHEMA chegelato_private;
-REVOKE ALL ON SCHEMA chegelato_private FROM PUBLIC, anon, authenticated;
-GRANT USAGE ON SCHEMA chegelato_private TO authenticated, service_role;
+REVOKE ALL ON SCHEMA chegelato_private FROM PUBLIC;
+GRANT USAGE ON SCHEMA chegelato_private, public TO chegelato_reader;
+CREATE FUNCTION chegelato_private.actor_id() RETURNS uuid LANGUAGE sql STABLE SECURITY INVOKER SET search_path='' AS $
+ SELECT NULLIF(current_setting('chegelato.actor_id',true),'')::uuid
+$;
+REVOKE ALL ON FUNCTION chegelato_private.actor_id() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION chegelato_private.actor_id() TO chegelato_reader;
 
 CREATE TABLE public.organizations (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -23,7 +32,7 @@ CREATE TABLE public.branches (
 );
 CREATE TABLE public.memberships (
   org_id uuid NOT NULL REFERENCES public.organizations(id),
-  user_id uuid NOT NULL REFERENCES auth.users(id),
+  user_id uuid NOT NULL REFERENCES neon_auth."user"(id),
   role text NOT NULL CHECK (role IN ('owner','manager','cashier','production','stock')),
   active boolean NOT NULL DEFAULT true,
   PRIMARY KEY (org_id,user_id)
@@ -293,147 +302,127 @@ CREATE FUNCTION chegelato_private.has_org(p_org uuid, p_roles text[])
 RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=''
 AS $$
  SELECT EXISTS (SELECT 1 FROM public.memberships m
-  WHERE m.org_id=p_org AND m.user_id=(SELECT auth.uid()) AND m.active
-    AND m.role=ANY(p_roles) AND NOT COALESCE((auth.jwt()->>'is_anonymous')::boolean,false))
+  WHERE m.org_id=p_org AND m.user_id=(SELECT chegelato_private.actor_id()) AND m.active
+    AND m.role=ANY(p_roles) AND EXISTS (SELECT 1 FROM neon_auth."user" u WHERE u.id=m.user_id AND u."emailVerified" AND NOT COALESCE(u.banned,false)))
 $$;
 CREATE FUNCTION chegelato_private.has_branch(p_org uuid,p_branch uuid,p_roles text[])
 RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=''
 AS $$
  SELECT EXISTS (SELECT 1 FROM public.memberships m
-  WHERE m.org_id=p_org AND m.user_id=(SELECT auth.uid()) AND m.active
-   AND m.role=ANY(p_roles) AND NOT COALESCE((auth.jwt()->>'is_anonymous')::boolean,false)
+  WHERE m.org_id=p_org AND m.user_id=(SELECT chegelato_private.actor_id()) AND m.active
+   AND m.role=ANY(p_roles) AND EXISTS (SELECT 1 FROM neon_auth."user" u WHERE u.id=m.user_id AND u."emailVerified" AND NOT COALESCE(u.banned,false))
    AND (m.role='owner' OR EXISTS (SELECT 1 FROM public.branch_access b
       WHERE b.org_id=p_org AND b.branch_id=p_branch AND b.user_id=m.user_id)))
 $$;
-REVOKE ALL ON FUNCTION chegelato_private.has_org(uuid,text[]) FROM PUBLIC,anon,authenticated;
-REVOKE ALL ON FUNCTION chegelato_private.has_branch(uuid,uuid,text[]) FROM PUBLIC,anon,authenticated;
-GRANT EXECUTE ON FUNCTION chegelato_private.has_org(uuid,text[]),chegelato_private.has_branch(uuid,uuid,text[]) TO authenticated;
+REVOKE ALL ON FUNCTION chegelato_private.has_org(uuid,text[]) FROM PUBLIC,chegelato_reader;
+REVOKE ALL ON FUNCTION chegelato_private.has_branch(uuid,uuid,text[]) FROM PUBLIC,chegelato_reader;
+GRANT EXECUTE ON FUNCTION chegelato_private.has_org(uuid,text[]),chegelato_private.has_branch(uuid,uuid,text[]) TO chegelato_reader;
 
--- Foundation deliberately denies client writes. Mutating RPCs are a separate migration.
+-- Foundation grants only scoped reads to the server-only NOLOGIN role.
+-- No runtime writer role yet. Mutating functions and their privileges belong in the next migration.
 ALTER TABLE public.organizations ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.organizations FROM PUBLIC,anon,authenticated,service_role;
-GRANT SELECT ON TABLE public.organizations TO authenticated;
-GRANT SELECT,INSERT,UPDATE,DELETE ON TABLE public.organizations TO service_role;
-CREATE POLICY organizations_read ON public.organizations FOR SELECT TO authenticated USING (chegelato_private.has_org(id,ARRAY['owner','manager','cashier','production','stock']::text[]));
+REVOKE ALL ON TABLE public.organizations FROM PUBLIC,chegelato_reader;
+GRANT SELECT ON TABLE public.organizations TO chegelato_reader;
+CREATE POLICY organizations_read ON public.organizations FOR SELECT TO chegelato_reader USING (chegelato_private.has_org(id,ARRAY['owner','manager','cashier','production','stock']::text[]));
 
 ALTER TABLE public.branches ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.branches FROM PUBLIC,anon,authenticated,service_role;
-GRANT SELECT ON TABLE public.branches TO authenticated;
-GRANT SELECT,INSERT,UPDATE,DELETE ON TABLE public.branches TO service_role;
-CREATE POLICY branches_read ON public.branches FOR SELECT TO authenticated USING (chegelato_private.has_branch(org_id,id,ARRAY['owner','manager','cashier','production','stock']::text[]));
+REVOKE ALL ON TABLE public.branches FROM PUBLIC,chegelato_reader;
+GRANT SELECT ON TABLE public.branches TO chegelato_reader;
+CREATE POLICY branches_read ON public.branches FOR SELECT TO chegelato_reader USING (chegelato_private.has_branch(org_id,id,ARRAY['owner','manager','cashier','production','stock']::text[]));
 
 ALTER TABLE public.memberships ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.memberships FROM PUBLIC,anon,authenticated,service_role;
-GRANT SELECT ON TABLE public.memberships TO authenticated;
-GRANT SELECT,INSERT,UPDATE,DELETE ON TABLE public.memberships TO service_role;
-CREATE POLICY memberships_read ON public.memberships FOR SELECT TO authenticated USING ((chegelato_private.has_org(org_id,ARRAY['owner']::text[]) OR (user_id=(SELECT auth.uid()) AND chegelato_private.has_org(org_id,ARRAY['owner','manager','cashier','production','stock']::text[]))));
+REVOKE ALL ON TABLE public.memberships FROM PUBLIC,chegelato_reader;
+GRANT SELECT ON TABLE public.memberships TO chegelato_reader;
+CREATE POLICY memberships_read ON public.memberships FOR SELECT TO chegelato_reader USING ((chegelato_private.has_org(org_id,ARRAY['owner']::text[]) OR (user_id=(SELECT chegelato_private.actor_id()) AND chegelato_private.has_org(org_id,ARRAY['owner','manager','cashier','production','stock']::text[]))));
 
 ALTER TABLE public.branch_access ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.branch_access FROM PUBLIC,anon,authenticated,service_role;
-GRANT SELECT ON TABLE public.branch_access TO authenticated;
-GRANT SELECT,INSERT,UPDATE,DELETE ON TABLE public.branch_access TO service_role;
-CREATE POLICY branch_access_read ON public.branch_access FOR SELECT TO authenticated USING ((chegelato_private.has_org(org_id,ARRAY['owner']::text[]) OR (user_id=(SELECT auth.uid()) AND chegelato_private.has_org(org_id,ARRAY['owner','manager','cashier','production','stock']::text[]))));
+REVOKE ALL ON TABLE public.branch_access FROM PUBLIC,chegelato_reader;
+GRANT SELECT ON TABLE public.branch_access TO chegelato_reader;
+CREATE POLICY branch_access_read ON public.branch_access FOR SELECT TO chegelato_reader USING ((chegelato_private.has_org(org_id,ARRAY['owner']::text[]) OR (user_id=(SELECT chegelato_private.actor_id()) AND chegelato_private.has_org(org_id,ARRAY['owner','manager','cashier','production','stock']::text[]))));
 
 ALTER TABLE public.items ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.items FROM PUBLIC,anon,authenticated,service_role;
-GRANT SELECT ON TABLE public.items TO authenticated;
-GRANT SELECT,INSERT,UPDATE,DELETE ON TABLE public.items TO service_role;
-CREATE POLICY items_read ON public.items FOR SELECT TO authenticated USING (chegelato_private.has_org(org_id,ARRAY['owner','manager','cashier','production','stock']::text[]));
+REVOKE ALL ON TABLE public.items FROM PUBLIC,chegelato_reader;
+GRANT SELECT ON TABLE public.items TO chegelato_reader;
+CREATE POLICY items_read ON public.items FOR SELECT TO chegelato_reader USING (chegelato_private.has_org(org_id,ARRAY['owner','manager','cashier','production','stock']::text[]));
 
 ALTER TABLE public.sale_formats ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.sale_formats FROM PUBLIC,anon,authenticated,service_role;
-GRANT SELECT ON TABLE public.sale_formats TO authenticated;
-GRANT SELECT,INSERT,UPDATE,DELETE ON TABLE public.sale_formats TO service_role;
-CREATE POLICY sale_formats_read ON public.sale_formats FOR SELECT TO authenticated USING (chegelato_private.has_org(org_id,ARRAY['owner','manager','cashier','production','stock']::text[]));
+REVOKE ALL ON TABLE public.sale_formats FROM PUBLIC,chegelato_reader;
+GRANT SELECT ON TABLE public.sale_formats TO chegelato_reader;
+CREATE POLICY sale_formats_read ON public.sale_formats FOR SELECT TO chegelato_reader USING (chegelato_private.has_org(org_id,ARRAY['owner','manager','cashier','production','stock']::text[]));
 
 ALTER TABLE public.branch_prices ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.branch_prices FROM PUBLIC,anon,authenticated,service_role;
-GRANT SELECT ON TABLE public.branch_prices TO authenticated;
-GRANT SELECT,INSERT,UPDATE,DELETE ON TABLE public.branch_prices TO service_role;
-CREATE POLICY branch_prices_read ON public.branch_prices FOR SELECT TO authenticated USING (chegelato_private.has_branch(org_id,branch_id,ARRAY['owner','manager','cashier','production','stock']::text[]));
+REVOKE ALL ON TABLE public.branch_prices FROM PUBLIC,chegelato_reader;
+GRANT SELECT ON TABLE public.branch_prices TO chegelato_reader;
+CREATE POLICY branch_prices_read ON public.branch_prices FOR SELECT TO chegelato_reader USING (chegelato_private.has_branch(org_id,branch_id,ARRAY['owner','manager','cashier','production','stock']::text[]));
 
 ALTER TABLE public.stock_lots ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.stock_lots FROM PUBLIC,anon,authenticated,service_role;
-GRANT SELECT ON TABLE public.stock_lots TO authenticated;
-GRANT SELECT,INSERT,UPDATE,DELETE ON TABLE public.stock_lots TO service_role;
-CREATE POLICY stock_lots_read ON public.stock_lots FOR SELECT TO authenticated USING (chegelato_private.has_branch(org_id,branch_id,ARRAY['owner','manager','production','stock']::text[]));
+REVOKE ALL ON TABLE public.stock_lots FROM PUBLIC,chegelato_reader;
+GRANT SELECT ON TABLE public.stock_lots TO chegelato_reader;
+CREATE POLICY stock_lots_read ON public.stock_lots FOR SELECT TO chegelato_reader USING (chegelato_private.has_branch(org_id,branch_id,ARRAY['owner','manager','production','stock']::text[]));
 
 ALTER TABLE public.stock_balances ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.stock_balances FROM PUBLIC,anon,authenticated,service_role;
-GRANT SELECT ON TABLE public.stock_balances TO authenticated;
-GRANT SELECT,INSERT,UPDATE,DELETE ON TABLE public.stock_balances TO service_role;
-CREATE POLICY stock_balances_read ON public.stock_balances FOR SELECT TO authenticated USING (chegelato_private.has_branch(org_id,branch_id,ARRAY['owner','manager','production','stock']::text[]));
+REVOKE ALL ON TABLE public.stock_balances FROM PUBLIC,chegelato_reader;
+GRANT SELECT ON TABLE public.stock_balances TO chegelato_reader;
+CREATE POLICY stock_balances_read ON public.stock_balances FOR SELECT TO chegelato_reader USING (chegelato_private.has_branch(org_id,branch_id,ARRAY['owner','manager','production','stock']::text[]));
 
 ALTER TABLE public.registers ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.registers FROM PUBLIC,anon,authenticated,service_role;
-GRANT SELECT ON TABLE public.registers TO authenticated;
-GRANT SELECT,INSERT,UPDATE,DELETE ON TABLE public.registers TO service_role;
-CREATE POLICY registers_read ON public.registers FOR SELECT TO authenticated USING (chegelato_private.has_branch(org_id,branch_id,ARRAY['owner','manager','cashier']::text[]));
+REVOKE ALL ON TABLE public.registers FROM PUBLIC,chegelato_reader;
+GRANT SELECT ON TABLE public.registers TO chegelato_reader;
+CREATE POLICY registers_read ON public.registers FOR SELECT TO chegelato_reader USING (chegelato_private.has_branch(org_id,branch_id,ARRAY['owner','manager','cashier']::text[]));
 
 ALTER TABLE public.cash_sessions ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.cash_sessions FROM PUBLIC,anon,authenticated,service_role;
-GRANT SELECT ON TABLE public.cash_sessions TO authenticated;
-GRANT SELECT,INSERT,UPDATE,DELETE ON TABLE public.cash_sessions TO service_role;
-CREATE POLICY cash_sessions_read ON public.cash_sessions FOR SELECT TO authenticated USING ((chegelato_private.has_branch(org_id,branch_id,ARRAY['owner','manager']::text[]) OR (chegelato_private.has_branch(org_id,branch_id,ARRAY['cashier']::text[]) AND opened_by=(SELECT auth.uid()))));
+REVOKE ALL ON TABLE public.cash_sessions FROM PUBLIC,chegelato_reader;
+GRANT SELECT ON TABLE public.cash_sessions TO chegelato_reader;
+CREATE POLICY cash_sessions_read ON public.cash_sessions FOR SELECT TO chegelato_reader USING ((chegelato_private.has_branch(org_id,branch_id,ARRAY['owner','manager']::text[]) OR (chegelato_private.has_branch(org_id,branch_id,ARRAY['cashier']::text[]) AND opened_by=(SELECT chegelato_private.actor_id()))));
 
 ALTER TABLE public.sales ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.sales FROM PUBLIC,anon,authenticated,service_role;
-GRANT SELECT ON TABLE public.sales TO authenticated;
-GRANT SELECT,INSERT,UPDATE,DELETE ON TABLE public.sales TO service_role;
-CREATE POLICY sales_read ON public.sales FOR SELECT TO authenticated USING ((chegelato_private.has_branch(org_id,branch_id,ARRAY['owner','manager']::text[]) OR (chegelato_private.has_branch(org_id,branch_id,ARRAY['cashier']::text[]) AND cashier_id=(SELECT auth.uid()))));
+REVOKE ALL ON TABLE public.sales FROM PUBLIC,chegelato_reader;
+GRANT SELECT ON TABLE public.sales TO chegelato_reader;
+CREATE POLICY sales_read ON public.sales FOR SELECT TO chegelato_reader USING ((chegelato_private.has_branch(org_id,branch_id,ARRAY['owner','manager']::text[]) OR (chegelato_private.has_branch(org_id,branch_id,ARRAY['cashier']::text[]) AND cashier_id=(SELECT chegelato_private.actor_id()))));
 
 ALTER TABLE public.sale_lines ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.sale_lines FROM PUBLIC,anon,authenticated,service_role;
-GRANT SELECT ON TABLE public.sale_lines TO authenticated;
-GRANT SELECT,INSERT,UPDATE,DELETE ON TABLE public.sale_lines TO service_role;
-CREATE POLICY sale_lines_read ON public.sale_lines FOR SELECT TO authenticated USING (EXISTS (SELECT 1 FROM public.sales s WHERE s.org_id=sale_lines.org_id AND s.branch_id=sale_lines.branch_id AND s.id=sale_lines.sale_id));
+REVOKE ALL ON TABLE public.sale_lines FROM PUBLIC,chegelato_reader;
+GRANT SELECT ON TABLE public.sale_lines TO chegelato_reader;
+CREATE POLICY sale_lines_read ON public.sale_lines FOR SELECT TO chegelato_reader USING (EXISTS (SELECT 1 FROM public.sales s WHERE s.org_id=sale_lines.org_id AND s.branch_id=sale_lines.branch_id AND s.id=sale_lines.sale_id));
 
 ALTER TABLE public.sale_flavors ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.sale_flavors FROM PUBLIC,anon,authenticated,service_role;
-GRANT SELECT ON TABLE public.sale_flavors TO authenticated;
-GRANT SELECT,INSERT,UPDATE,DELETE ON TABLE public.sale_flavors TO service_role;
-CREATE POLICY sale_flavors_read ON public.sale_flavors FOR SELECT TO authenticated USING (EXISTS (SELECT 1 FROM public.sales s WHERE s.org_id=sale_flavors.org_id AND s.branch_id=sale_flavors.branch_id AND s.id=sale_flavors.sale_id));
+REVOKE ALL ON TABLE public.sale_flavors FROM PUBLIC,chegelato_reader;
+GRANT SELECT ON TABLE public.sale_flavors TO chegelato_reader;
+CREATE POLICY sale_flavors_read ON public.sale_flavors FOR SELECT TO chegelato_reader USING (EXISTS (SELECT 1 FROM public.sales s WHERE s.org_id=sale_flavors.org_id AND s.branch_id=sale_flavors.branch_id AND s.id=sale_flavors.sale_id));
 
 ALTER TABLE public.payments ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.payments FROM PUBLIC,anon,authenticated,service_role;
-GRANT SELECT ON TABLE public.payments TO authenticated;
-GRANT SELECT,INSERT ON TABLE public.payments TO service_role;
-CREATE POLICY payments_read ON public.payments FOR SELECT TO authenticated USING (EXISTS (SELECT 1 FROM public.sales s WHERE s.org_id=payments.org_id AND s.branch_id=payments.branch_id AND s.id=payments.sale_id));
+REVOKE ALL ON TABLE public.payments FROM PUBLIC,chegelato_reader;
+GRANT SELECT ON TABLE public.payments TO chegelato_reader;
+CREATE POLICY payments_read ON public.payments FOR SELECT TO chegelato_reader USING (EXISTS (SELECT 1 FROM public.sales s WHERE s.org_id=payments.org_id AND s.branch_id=payments.branch_id AND s.id=payments.sale_id));
 
 ALTER TABLE public.cash_movements ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.cash_movements FROM PUBLIC,anon,authenticated,service_role;
-GRANT SELECT ON TABLE public.cash_movements TO authenticated;
-GRANT SELECT,INSERT ON TABLE public.cash_movements TO service_role;
-CREATE POLICY cash_movements_read ON public.cash_movements FOR SELECT TO authenticated USING (chegelato_private.has_branch(org_id,branch_id,ARRAY['owner','manager']::text[]));
+REVOKE ALL ON TABLE public.cash_movements FROM PUBLIC,chegelato_reader;
+GRANT SELECT ON TABLE public.cash_movements TO chegelato_reader;
+CREATE POLICY cash_movements_read ON public.cash_movements FOR SELECT TO chegelato_reader USING (chegelato_private.has_branch(org_id,branch_id,ARRAY['owner','manager']::text[]));
 
 ALTER TABLE public.recipes ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.recipes FROM PUBLIC,anon,authenticated,service_role;
-GRANT SELECT ON TABLE public.recipes TO authenticated;
-GRANT SELECT,INSERT ON TABLE public.recipes TO service_role;
-CREATE POLICY recipes_read ON public.recipes FOR SELECT TO authenticated USING (chegelato_private.has_org(org_id,ARRAY['owner','manager','production']::text[]));
+REVOKE ALL ON TABLE public.recipes FROM PUBLIC,chegelato_reader;
+GRANT SELECT ON TABLE public.recipes TO chegelato_reader;
+CREATE POLICY recipes_read ON public.recipes FOR SELECT TO chegelato_reader USING (chegelato_private.has_org(org_id,ARRAY['owner','manager','production']::text[]));
 
 ALTER TABLE public.recipe_ingredients ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.recipe_ingredients FROM PUBLIC,anon,authenticated,service_role;
-GRANT SELECT ON TABLE public.recipe_ingredients TO authenticated;
-GRANT SELECT,INSERT ON TABLE public.recipe_ingredients TO service_role;
-CREATE POLICY recipe_ingredients_read ON public.recipe_ingredients FOR SELECT TO authenticated USING (chegelato_private.has_org(org_id,ARRAY['owner','manager','production']::text[]));
+REVOKE ALL ON TABLE public.recipe_ingredients FROM PUBLIC,chegelato_reader;
+GRANT SELECT ON TABLE public.recipe_ingredients TO chegelato_reader;
+CREATE POLICY recipe_ingredients_read ON public.recipe_ingredients FOR SELECT TO chegelato_reader USING (chegelato_private.has_org(org_id,ARRAY['owner','manager','production']::text[]));
 
 ALTER TABLE public.production_batches ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.production_batches FROM PUBLIC,anon,authenticated,service_role;
-GRANT SELECT ON TABLE public.production_batches TO authenticated;
-GRANT SELECT,INSERT,UPDATE,DELETE ON TABLE public.production_batches TO service_role;
-CREATE POLICY production_batches_read ON public.production_batches FOR SELECT TO authenticated USING (chegelato_private.has_branch(org_id,branch_id,ARRAY['owner','manager','production']::text[]));
+REVOKE ALL ON TABLE public.production_batches FROM PUBLIC,chegelato_reader;
+GRANT SELECT ON TABLE public.production_batches TO chegelato_reader;
+CREATE POLICY production_batches_read ON public.production_batches FOR SELECT TO chegelato_reader USING (chegelato_private.has_branch(org_id,branch_id,ARRAY['owner','manager','production']::text[]));
 
 ALTER TABLE public.stock_movements ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.stock_movements FROM PUBLIC,anon,authenticated,service_role;
-GRANT SELECT ON TABLE public.stock_movements TO authenticated;
-GRANT SELECT,INSERT ON TABLE public.stock_movements TO service_role;
-CREATE POLICY stock_movements_read ON public.stock_movements FOR SELECT TO authenticated USING (chegelato_private.has_branch(org_id,branch_id,ARRAY['owner','manager','production','stock']::text[]));
+REVOKE ALL ON TABLE public.stock_movements FROM PUBLIC,chegelato_reader;
+GRANT SELECT ON TABLE public.stock_movements TO chegelato_reader;
+CREATE POLICY stock_movements_read ON public.stock_movements FOR SELECT TO chegelato_reader USING (chegelato_private.has_branch(org_id,branch_id,ARRAY['owner','manager','production','stock']::text[]));
 
 ALTER TABLE public.audit_events ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.audit_events FROM PUBLIC,anon,authenticated,service_role;
-GRANT SELECT ON TABLE public.audit_events TO authenticated;
-GRANT SELECT,INSERT ON TABLE public.audit_events TO service_role;
-CREATE POLICY audit_events_read ON public.audit_events FOR SELECT TO authenticated USING (chegelato_private.has_org(org_id,ARRAY['owner']::text[]));
+REVOKE ALL ON TABLE public.audit_events FROM PUBLIC,chegelato_reader;
+GRANT SELECT ON TABLE public.audit_events TO chegelato_reader;
+CREATE POLICY audit_events_read ON public.audit_events FOR SELECT TO chegelato_reader USING (chegelato_private.has_org(org_id,ARRAY['owner']::text[]));
 
 COMMIT;
