@@ -16,7 +16,7 @@ function failure(e){
 }
 export async function GET(){
  try{return json(await withActor(async(db,s)=>{
- const a=[s.org_id,s.branch_id],data={role:s.role,branch:s.branch_name,formats:[],registers:[],sessions:[],tickets:[],flavors:[],summary:null};
+ const a=[s.org_id,s.branch_id],data={role:s.role,actor:s.actor,branch:s.branch_name,formats:[],registers:[],sessions:[],tickets:[],flavors:[],summary:null};
  if(cashRoles.includes(s.role)){
  data.formats=(await db.query("SELECT f.id,f.name,f.kind,f.target_g,f.max_flavors,p.price_minor FROM public.sale_formats f JOIN public.branch_prices p ON p.org_id=f.org_id AND p.format_id=f.id WHERE f.org_id=$1 AND p.branch_id=$2 AND f.active ORDER BY f.kind,f.name",a)).rows;
  data.registers=(await db.query("SELECT id,name FROM public.registers WHERE org_id=$1 AND branch_id=$2 AND active ORDER BY name",a)).rows;
