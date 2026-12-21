@@ -9,9 +9,9 @@ GRANT chegelato_reader TO CURRENT_USER;
 CREATE SCHEMA chegelato_private;
 REVOKE ALL ON SCHEMA chegelato_private FROM PUBLIC;
 GRANT USAGE ON SCHEMA chegelato_private, public TO chegelato_reader;
-CREATE FUNCTION chegelato_private.actor_id() RETURNS uuid LANGUAGE sql STABLE SECURITY INVOKER SET search_path='' AS $
+CREATE FUNCTION chegelato_private.actor_id() RETURNS uuid LANGUAGE sql STABLE SECURITY INVOKER SET search_path='' AS $$
  SELECT NULLIF(current_setting('chegelato.actor_id',true),'')::uuid
-$;
+$$;
 REVOKE ALL ON FUNCTION chegelato_private.actor_id() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION chegelato_private.actor_id() TO chegelato_reader;
 
