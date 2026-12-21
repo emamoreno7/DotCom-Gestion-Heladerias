@@ -1,4 +1,4 @@
--- Run ONLY against a disposable Supabase test project after 001_foundation.sql.
+-- Run ONLY against a disposable Neon development branch after 001_foundation.sql.
 -- All fixtures and changes are rolled back. Expected: all assertions pass.
 BEGIN;
 DO $$
@@ -13,18 +13,17 @@ BEGIN
         WHERE n.nspname='public' AND c.relname=t AND c.relrowsecurity) THEN
       RAISE EXCEPTION 'RLS missing: %',t;
     END IF;
-    IF NOT has_table_privilege('authenticated','public.'||t,'SELECT')
-      OR has_table_privilege('authenticated','public.'||t,'INSERT,UPDATE,DELETE,TRUNCATE')
-      OR has_table_privilege('anon','public.'||t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE') THEN
-      RAISE EXCEPTION 'Unexpected API grants: %',t;
+    IF NOT has_table_privilege('chegelato_reader','public.'||t,'SELECT')
+      OR has_table_privilege('chegelato_reader','public.'||t,'INSERT,UPDATE,DELETE,TRUNCATE') THEN
+      RAISE EXCEPTION 'Unexpected reader grants: %',t;
     END IF;
   END LOOP;
   FOREACH t IN ARRAY ARRAY['stock_movements','cash_movements','audit_events'] LOOP
-    IF has_table_privilege('service_role','public.'||t,'UPDATE,DELETE,TRUNCATE') THEN
-      RAISE EXCEPTION 'Ledger mutable through service_role: %',t;
+    IF has_table_privilege('chegelato_reader','public.'||t,'UPDATE,DELETE,TRUNCATE') THEN
+      RAISE EXCEPTION 'Ledger mutable through reader: %',t;
     END IF;
   END LOOP;
-  INSERT INTO auth.users(id,email) VALUES(u,'chegelato-test-'||u||'@example.invalid');
+  INSERT INTO neon_auth."user"(id,name,email,"emailVerified") VALUES(u,'Synthetic owner','chegelato-test-'||u||'@example.invalid',true);
   INSERT INTO public.organizations(id,name) VALUES(a,'Test A'),(b,'Test B');
   INSERT INTO public.memberships(org_id,user_id,role) VALUES(a,u,'owner');
   INSERT INTO public.branches(org_id,id,name) VALUES(a,br,'A'),(b,br2,'B');
@@ -45,11 +44,11 @@ BEGIN
   EXCEPTION WHEN check_violation THEN NULL; END;
   PERFORM set_config('chegelato.test_org_a',a::text,true);
   PERFORM set_config('chegelato.test_org_b',b::text,true);
-  PERFORM set_config('request.jwt.claim.sub',u::text,true);
+  PERFORM set_config('chegelato.actor_id',u::text,true);
   PERFORM set_config('request.jwt.claims',jsonb_build_object('sub',u,'role','authenticated','is_anonymous',false)::text,true);
 END
 $$;
-SET LOCAL ROLE authenticated;
+SET LOCAL ROLE chegelato_reader;
 DO $$
 BEGIN
   IF (SELECT count(*) FROM public.organizations WHERE id=current_setting('chegelato.test_org_a')::uuid) <> 1 THEN
