@@ -39,7 +39,7 @@ export default function Workspace(){
  }
  useEffect(()=>{load(true)},[]);
  useEffect(()=>{if(phase!=='ready'||view!=='counter'||busy||pending)return;const timer=setInterval(()=>load(),10000);return()=>clearInterval(timer)},[phase,view,busy,pending]);
- useEffect(()=>{if(printNow&&ticket?.copy_number){setPrintNow(false);const timer=setTimeout(()=>window.print(),300);return()=>clearTimeout(timer)}},[printNow,ticket]);
+ useEffect(()=>{if(printNow&&ticket?.copy_number){const timer=setTimeout(()=>{window.print();setPrintNow(false)},300);return()=>clearTimeout(timer)}},[printNow,ticket]);
  async function run(fn){if(running.current)return;running.current=true;setBusy(true);setError('');setNotice('');try{await fn()}catch(e){setError(e.message)}finally{running.current=false;setBusy(false)}}
  async function mutate(body){return run(async()=>{const v=await request(body);if(body.action==='close')setNotice('Caja cerrada. Esperado: '+money(v.result.expected_minor)+' · Diferencia: '+money(v.result.difference_minor));else setNotice('Operación registrada.');await load()})}
  async function checkout(){
