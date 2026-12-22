@@ -8,7 +8,7 @@ const json=(v,status=200)=>Response.json(v,{status,headers:{'Cache-Control':'no-
 function failure(e){
  if(e instanceof ApiError)return json({error:e.message},e.status);
  if(e.code==='42501')return json({error:'Operación no autorizada'},403);
- const messages={'Valid stock expiry required':'Ingresá un vencimiento válido. Los alimentos no pueden ingresar vencidos.','Invalid stock minimum':'Revisá el mínimo de stock.','Insufficient lot stock':'La cantidad supera las existencias del lote.','Invalid receipt':'Revisá los datos del ingreso.','Invalid waste':'Ingresá una cantidad y motivo válidos.','Invalid item':'El artículo no está activo.','Invalid catalog item':'Revisá los datos del artículo.','Invalid sale format':'Revisá el peso, sabores y precio.','Invalid retail item':'Seleccioná un artículo de reventa activo.','Deactivate linked formats first':'Desactivá primero los formatos vinculados.','Item kind and unit are immutable':'El tipo y la unidad no pueden modificarse.','Format structure is immutable':'Creá un nuevo formato para modificar peso o cantidad de sabores.','Payments do not match sale':'El precio cambió o el pago no coincide. Revisá la operación.','Insufficient stock for reserved flavors':'Stock insuficiente para el pedido.','Insufficient unexpired stock':'Stock disponible insuficiente.','Cash session not open':'La caja está cerrada.','Already delivered':'El pedido ya fue entregado.','Choose flavors before preparation':'Asigná primero todos los sabores.','Idempotency conflict':'La solicitud no coincide con la operación original.','Ticket not found':'Ticket no encontrado.','Invalid transition':'El pedido no admite ese cambio de estado.'};
+ const messages={'Insufficient ingredient stock':'No hay suficiente stock de ingredientes vigente.','Missing cost for consumed lot':'Un lote de ingrediente no tiene costo registrado.','Valid output expiry required':'Ingresá un vencimiento válido del helado terminado.','Invalid output flavor':'El sabor debe estar activo.','Invalid ingredient':'El ingrediente debe estar activo.','Invalid actual input':'Revisá las cantidades consumidas.','Input list must match recipe':'Los ingredientes deben coincidir con la receta.','Recipe not found':'Receta no encontrada.','Invalid recipe':'Revisá los datos de la receta.','Valid stock expiry required':'Ingresá un vencimiento válido. Los alimentos no pueden ingresar vencidos.','Invalid stock minimum':'Revisá el mínimo de stock.','Insufficient lot stock':'La cantidad supera las existencias del lote.','Invalid receipt':'Revisá los datos del ingreso.','Invalid waste':'Ingresá una cantidad y motivo válidos.','Invalid item':'El artículo no está activo.','Invalid catalog item':'Revisá los datos del artículo.','Invalid sale format':'Revisá el peso, sabores y precio.','Invalid retail item':'Seleccioná un artículo de reventa activo.','Deactivate linked formats first':'Desactivá primero los formatos vinculados.','Item kind and unit are immutable':'El tipo y la unidad no pueden modificarse.','Format structure is immutable':'Creá un nuevo formato para modificar peso o cantidad de sabores.','Payments do not match sale':'El precio cambió o el pago no coincide. Revisá la operación.','Insufficient stock for reserved flavors':'Stock insuficiente para el pedido.','Insufficient unexpired stock':'Stock disponible insuficiente.','Cash session not open':'La caja está cerrada.','Already delivered':'El pedido ya fue entregado.','Choose flavors before preparation':'Asigná primero todos los sabores.','Idempotency conflict':'La solicitud no coincide con la operación original.','Ticket not found':'Ticket no encontrado.','Invalid transition':'El pedido no admite ese cambio de estado.'};
  if(messages[e.message])return json({error:messages[e.message]},409);
  if(e.code==='23505')return json({error:'La operación ya existe o la caja está abierta.'},409);
  if(e.code==='P0001'||e.code==='23514'||e.code==='22P02')return json({error:'Operación rechazada por las reglas del sistema.'},409);
@@ -16,6 +16,16 @@ function failure(e){
 }
 export async function GET(req){
  try{return json(await withActor(async(db,s)=>{
+ if(new URL(req.url).searchParams.get('view')==='production'){
+ allow(s,['owner','manager','production']);
+ const args=[s.org_id,s.branch_id],admin=['owner','manager'].includes(s.role);
+ const day=(await db.query("SELECT (now() AT TIME ZONE $1)::date::text AS day",[s.timezone])).rows[0].day;
+ const items=(await db.query("SELECT i.id,i.name,i.kind,i.base_unit,i.active,COALESCE(sum(b.quantity) FILTER (WHERE l.expires_on IS NULL OR l.expires_on >= $3::date),0) AS usable_qty FROM public.items i LEFT JOIN public.stock_balances b ON (b.org_id,b.item_id,b.branch_id)=(i.org_id,i.id,$2) LEFT JOIN public.stock_lots l ON (l.org_id,l.branch_id,l.item_id,l.id)=(b.org_id,b.branch_id,b.item_id,b.lot_id) WHERE i.org_id=$1 AND i.kind IN ('ingredient','flavor') GROUP BY i.id,i.name,i.kind,i.base_unit,i.active ORDER BY i.name",[...args,day])).rows;
+ const recipes=(await db.query("SELECT r.id,r.output_item_id,r.version,r.expected_output,r.created_at,i.name AS flavor,i.active,COALESCE(jsonb_agg(jsonb_build_object('item_id',ri.item_id,'quantity',ri.quantity) ORDER BY ri.item_id) FILTER (WHERE ri.item_id IS NOT NULL),'[]'::jsonb) ingredients FROM public.recipes r JOIN public.items i ON (i.org_id,i.id)=(r.org_id,r.output_item_id) LEFT JOIN public.recipe_ingredients ri ON (ri.org_id,ri.recipe_id)=(r.org_id,r.id) WHERE r.org_id=$1 GROUP BY r.id,r.output_item_id,r.version,r.expected_output,r.created_at,i.name,i.active ORDER BY i.name,r.version DESC",[s.org_id])).rows;
+ const batches=(await db.query("SELECT p.id,p.batch_code,p.planned_output,p.actual_output,p.completed_at,p.state,i.name AS flavor,r.version,c.ingredient_cost_minor,c.cost_per_kg_minor FROM public.production_batches p JOIN public.recipes r ON (r.org_id,r.id)=(p.org_id,p.recipe_id) JOIN public.items i ON (i.org_id,i.id)=(r.org_id,r.output_item_id) LEFT JOIN public.batch_costs c ON (c.org_id,c.branch_id,c.batch_id)=(p.org_id,p.branch_id,p.id) WHERE p.org_id=$1 AND p.branch_id=$2 ORDER BY p.completed_at DESC NULLS LAST,p.id LIMIT 100",args)).rows;
+ const summary=admin?(await db.query("SELECT chegelato_private.production_summary($1,$2,date_trunc('month',$3::date)::date,$3::date) AS result",[...args,day])).rows[0].result:null;
+ return {day,admin,items,recipes,batches,summary};
+ }
  if(new URL(req.url).searchParams.get('view')==='inventory'){
  allow(s,['owner','manager']);
  return (await db.query('SELECT chegelato_private.inventory_snapshot($1,$2) AS result',[s.org_id,s.branch_id])).rows[0].result;
@@ -51,6 +61,17 @@ export async function POST(req){
  const a=[s.org_id,s.branch_id];let row;
  async function call(sql,args){return (await db.query(sql,args)).rows[0]?.result}
  switch(p.action){
+ case 'recipe-create':
+ case 'production-complete':{
+  const recipe=p.action==='recipe-create';
+  allow(s,recipe?['owner','manager']:['owner','manager','production']);
+  if(!Array.isArray(p.inputs)||p.inputs.length<1||p.inputs.length>100)throw new ApiError(400,'Ingresá los ingredientes.');
+  const inputs=p.inputs.map(x=>({item_id:uuid(x.item_id),quantity:integer(x.quantity,1)})).sort((a,b)=>a.item_id.localeCompare(b.item_id));
+  if(new Set(inputs.map(x=>x.item_id)).size!==inputs.length)throw new ApiError(400,'No repitas ingredientes.');
+  if(recipe)return {id:await call('SELECT chegelato_private.create_recipe($1,$2,$3,$4,$5::jsonb) AS result',[s.org_id,uuid(p.id),uuid(p.output),integer(p.expected,1),JSON.stringify(inputs)])};
+  if(typeof p.code!=='string'||!p.code.trim()||p.code.length>120||typeof p.expiry!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(p.expiry))throw new ApiError(400,'Ingresá lote y vencimiento.');
+  return {id:await call('SELECT chegelato_private.produce_batch($1,$2,$3,$4,$5,$6,$7,$8::date,$9::jsonb) AS result',[...a,uuid(p.id),uuid(p.recipe),p.code.trim(),integer(p.planned,1),integer(p.actual,1),p.expiry,JSON.stringify(inputs)])};
+ }
  case 'inventory-minimum':{
   allow(s,['owner','manager']);
   return {minimum:await call('SELECT chegelato_private.set_stock_minimum($1,$2,$3,$4) AS result',[...a,uuid(p.item),integer(p.quantity)])};
