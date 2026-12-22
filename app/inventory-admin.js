@@ -6,7 +6,7 @@ const kinds={flavor:'Helado',retail:'Reventa',ingredient:'Insumo',packaging:'Env
 const movements={receipt:'Ingreso',sale:'Venta',return:'Devolución',waste:'Merma',adjustment:'Ajuste',production_input:'Consumo de producción',production_output:'Producción',transfer_in:'Transferencia entrante',transfer_out:'Transferencia saliente'};
 const nf=new Intl.NumberFormat('es-AR',{maximumFractionDigits:3});
 function qty(n,u){const v=Number(n);return nf.format(v)+' '+(u==='ea'?'u.':u)}
-function readQty(v,min=0){if(!/^\\d+$/.test(String(v).trim()))throw Error('Ingresá una cantidad entera en la unidad indicada.');return integer(Number(v),min)}
+function readQty(v,min=0){if(!/^\d+$/.test(String(v).trim()))throw Error('Ingresá una cantidad entera en la unidad indicada.');return integer(Number(v),min)}
 async function fetchJson(url,body){const r=await fetch(url,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),cache:'no-store'}:{cache:'no-store'});const data=await r.json();if(!r.ok){const e=Error(data.error||'Operación no confirmada');e.status=r.status;throw e}return data}
 
 export default function InventoryAdmin({actor}){

@@ -78,7 +78,7 @@ export async function POST(req){
  }
  case 'inventory-receive':{
   allow(s,['owner','manager']);
-  if(typeof p.code!=='string'||!p.code.trim()||p.code.length>120||(p.expiry!=null&&(typeof p.expiry!=='string'||!/^\\d{4}-\\d{2}-\\d{2}$/.test(p.expiry))))throw new ApiError(400,'Lote o vencimiento inválido');
+  if(typeof p.code!=='string'||!p.code.trim()||p.code.length>120||(p.expiry!=null&&(typeof p.expiry!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(p.expiry))))throw new ApiError(400,'Lote o vencimiento inválido');
   return {id:await call('SELECT chegelato_private.inventory_receive($1,$2,$3,$4,$5,$6::date,$7,$8,$9) AS result',[...a,uuid(p.item),uuid(p.lot),p.code.trim(),p.expiry||null,integer(p.quantity,1),integer(p.cost),uuid(p.key)])};
  }
  case 'inventory-waste':{
