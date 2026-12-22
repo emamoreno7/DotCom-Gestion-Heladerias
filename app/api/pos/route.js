@@ -8,7 +8,7 @@ const json=(v,status=200)=>Response.json(v,{status,headers:{'Cache-Control':'no-
 function failure(e){
  if(e instanceof ApiError)return json({error:e.message},e.status);
  if(e.code==='42501')return json({error:'Operación no autorizada'},403);
- const messages={'Payments do not match sale':'El precio cambió o el pago no coincide. Revisá la operación.','Insufficient stock for reserved flavors':'Stock insuficiente para el pedido.','Insufficient unexpired stock':'Stock disponible insuficiente.','Cash session not open':'La caja está cerrada.','Already delivered':'El pedido ya fue entregado.','Choose flavors before preparation':'Asigná primero todos los sabores.','Idempotency conflict':'La solicitud no coincide con la operación original.','Ticket not found':'Ticket no encontrado.','Invalid transition':'El pedido no admite ese cambio de estado.'};
+ const messages={'Invalid catalog item':'Revisá los datos del artículo.','Invalid sale format':'Revisá el peso, sabores y precio.','Invalid retail item':'Seleccioná un artículo de reventa activo.','Deactivate linked formats first':'Desactivá primero los formatos vinculados.','Item kind and unit are immutable':'El tipo y la unidad no pueden modificarse.','Format structure is immutable':'Creá un nuevo formato para modificar peso o cantidad de sabores.','Payments do not match sale':'El precio cambió o el pago no coincide. Revisá la operación.','Insufficient stock for reserved flavors':'Stock insuficiente para el pedido.','Insufficient unexpired stock':'Stock disponible insuficiente.','Cash session not open':'La caja está cerrada.','Already delivered':'El pedido ya fue entregado.','Choose flavors before preparation':'Asigná primero todos los sabores.','Idempotency conflict':'La solicitud no coincide con la operación original.','Ticket not found':'Ticket no encontrado.','Invalid transition':'El pedido no admite ese cambio de estado.'};
  if(messages[e.message])return json({error:messages[e.message]},409);
  if(e.code==='23505')return json({error:'La operación ya existe o la caja está abierta.'},409);
  if(e.code==='P0001'||e.code==='23514'||e.code==='22P02')return json({error:'Operación rechazada por las reglas del sistema.'},409);
@@ -28,6 +28,10 @@ export async function GET(){
  }else if(cashRoles.includes(s.role)){
  data.tickets=(await db.query("SELECT id,order_number,business_date,scan_token,payload,state,issued_at FROM public.preparation_tickets WHERE org_id=$1 AND branch_id=$2 AND issued_at>now()-interval '24 hours' ORDER BY issued_at DESC LIMIT 100",a)).rows;
  }
+ if(['owner','manager'].includes(s.role)){
+ data.catalogItems=(await db.query("SELECT id,sku,name,kind,base_unit,barcode,active FROM public.items WHERE org_id=$1 ORDER BY kind,name",[s.org_id])).rows;
+ data.catalogFormats=(await db.query("SELECT f.id,f.name,f.kind,f.target_g,f.max_flavors,f.retail_item_id,f.active,p.price_minor FROM public.sale_formats f LEFT JOIN public.branch_prices p ON p.org_id=f.org_id AND p.format_id=f.id AND p.branch_id=$2 WHERE f.org_id=$1 ORDER BY f.name",a)).rows;
+ }
  if(['owner','manager'].includes(s.role))data.summary=(await db.query("SELECT chegelato_private.daily_ticket_control($1,$2,(now() AT TIME ZONE $3)::date) AS result",[...a,s.timezone])).rows[0].result;
  return data;
  }));}catch(e){return failure(e)}
@@ -43,6 +47,16 @@ export async function POST(req){
  const a=[s.org_id,s.branch_id];let row;
  async function call(sql,args){return (await db.query(sql,args)).rows[0]?.result}
  switch(p.action){
+ case 'catalog-item':{
+  allow(s,['owner','manager']);
+  if(typeof p.active!=='boolean'||typeof p.name!=='string'||typeof p.sku!=='string'||typeof p.kind!=='string'||typeof p.unit!=='string'||(p.barcode!=null&&typeof p.barcode!=='string'))throw new ApiError(400,'Datos del artículo inválidos');
+  return {id:await call('SELECT chegelato_private.save_catalog_item($1,$2,$3,$4,$5,$6,$7,$8,$9) AS result',[...a,uuid(p.id),p.sku,p.name,p.kind,p.unit,p.barcode||null,p.active])};
+ }
+ case 'catalog-format':{
+  allow(s,['owner','manager']);
+  if(typeof p.active!=='boolean'||typeof p.name!=='string'||typeof p.kind!=='string')throw new ApiError(400,'Datos del formato inválidos');
+  return {id:await call('SELECT chegelato_private.save_catalog_format($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) AS result',[...a,uuid(p.id),p.name,p.kind,p.grams==null?null:integer(p.grams),integer(p.maxFlavors),p.retail?uuid(p.retail):null,integer(p.price),p.active])};
+ }
  case 'open':allow(s,cashRoles);return {id:await call('SELECT chegelato_private.open_cash($1,$2,$3,$4,$5) AS result',[...a,uuid(p.register),uuid(p.key),integer(p.amount)])};
  case 'close':allow(s,cashRoles);return {result:await call('SELECT chegelato_private.close_cash($1,$2,$3,$4) AS result',[...a,uuid(p.session),integer(p.amount)])};
  case 'sale':
