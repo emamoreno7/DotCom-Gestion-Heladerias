@@ -8,7 +8,7 @@ const json=(v,status=200)=>Response.json(v,{status,headers:{'Cache-Control':'no-
 function failure(e){
  if(e instanceof ApiError)return json({error:e.message},e.status);
  if(e.code==='42501')return json({error:'Operación no autorizada'},403);
- const messages={'Invalid finance period':'Seleccioná un período válido de hasta 366 días, sin fechas futuras.','Invalid finance operation':'Revisá el importe, motivo y medio de pago.','Insufficient cash balance':'El efectivo disponible no alcanza para ese movimiento.','Staff email unavailable':'No hay una cuenta habilitable con ese correo. Debe registrarse y verificarlo primero.','Invalid staff data':'Revisá el correo y el rol.','Owner protected':'La cuenta propietaria está protegida.','Staff member not found':'El empleado no pertenece al local.','Staff assigned elsewhere':'La cuenta ya pertenece a otro local.','Receipt exceeds order':'La cantidad recibida supera el saldo del pedido.','Expired purchase lot':'No se puede ingresar un lote vencido.','Food lot expiry required':'El lote de alimento requiere vencimiento.','Order not receivable':'La orden ya no admite recepciones.','Order already completed':'La orden ya está completada.','Invalid supplier':'Revisá el proveedor.','Closure reason required':'Indicá un motivo para cerrar el saldo.','Item not ordered':'El artículo no pertenece a esta orden.','Insufficient ingredient stock':'No hay suficiente stock de ingredientes vigente.','Missing cost for consumed lot':'Un lote de ingrediente no tiene costo registrado.','Valid output expiry required':'Ingresá un vencimiento válido del helado terminado.','Invalid output flavor':'El sabor debe estar activo.','Invalid ingredient':'El ingrediente debe estar activo.','Invalid actual input':'Revisá las cantidades consumidas.','Input list must match recipe':'Los ingredientes deben coincidir con la receta.','Recipe not found':'Receta no encontrada.','Invalid recipe':'Revisá los datos de la receta.','Valid stock expiry required':'Ingresá un vencimiento válido. Los alimentos no pueden ingresar vencidos.','Invalid stock minimum':'Revisá el mínimo de stock.','Insufficient lot stock':'La cantidad supera las existencias del lote.','Invalid receipt':'Revisá los datos del ingreso.','Invalid waste':'Ingresá una cantidad y motivo válidos.','Invalid item':'El artículo no está activo.','Invalid catalog item':'Revisá los datos del artículo.','Invalid sale format':'Revisá el peso, sabores y precio.','Invalid retail item':'Seleccioná un artículo de reventa activo.','Deactivate linked formats first':'Desactivá primero los formatos vinculados.','Item kind and unit are immutable':'El tipo y la unidad no pueden modificarse.','Format structure is immutable':'Creá un nuevo formato para modificar peso o cantidad de sabores.','Payments do not match sale':'El precio cambió o el pago no coincide. Revisá la operación.','Insufficient stock for reserved flavors':'Stock insuficiente para el pedido.','Insufficient unexpired stock':'Stock disponible insuficiente.','Cash session not open':'La caja está cerrada.','Already delivered':'El pedido ya fue entregado.','Choose flavors before preparation':'Asigná primero todos los sabores.','Idempotency conflict':'La solicitud no coincide con la operación original.','Ticket not found':'Ticket no encontrado.','Invalid transition':'El pedido no admite ese cambio de estado.'};
+ const messages={'Invalid physical audit':'Revisá la fecha y los números de los tickets.','Duplicate or invalid physical tickets':'Hay tickets repetidos o inválidos.','Unknown or cancelled physical ticket':'Algún número no corresponde a una venta confirmada de esa fecha.','Ticket already physically audited':'El ticket ya fue cotejado físicamente.','Invalid physical stock':'Revisá los sabores y cantidades.','No physical stock pending':'No hay stock pendiente de conciliar para esos tickets.','Physical grams must match sold weight':'Los gramos deben coincidir con el peso nominal pendiente de los tickets.','Invalid finance period':'Seleccioná un período válido de hasta 366 días, sin fechas futuras.','Invalid finance operation':'Revisá el importe, motivo y medio de pago.','Insufficient cash balance':'El efectivo disponible no alcanza para ese movimiento.','Staff email unavailable':'No hay una cuenta habilitable con ese correo. Debe registrarse y verificarlo primero.','Invalid staff data':'Revisá el correo y el rol.','Owner protected':'La cuenta propietaria está protegida.','Staff member not found':'El empleado no pertenece al local.','Staff assigned elsewhere':'La cuenta ya pertenece a otro local.','Receipt exceeds order':'La cantidad recibida supera el saldo del pedido.','Expired purchase lot':'No se puede ingresar un lote vencido.','Food lot expiry required':'El lote de alimento requiere vencimiento.','Order not receivable':'La orden ya no admite recepciones.','Order already completed':'La orden ya está completada.','Invalid supplier':'Revisá el proveedor.','Closure reason required':'Indicá un motivo para cerrar el saldo.','Item not ordered':'El artículo no pertenece a esta orden.','Insufficient ingredient stock':'No hay suficiente stock de ingredientes vigente.','Missing cost for consumed lot':'Un lote de ingrediente no tiene costo registrado.','Valid output expiry required':'Ingresá un vencimiento válido del helado terminado.','Invalid output flavor':'El sabor debe estar activo.','Invalid ingredient':'El ingrediente debe estar activo.','Invalid actual input':'Revisá las cantidades consumidas.','Input list must match recipe':'Los ingredientes deben coincidir con la receta.','Recipe not found':'Receta no encontrada.','Invalid recipe':'Revisá los datos de la receta.','Valid stock expiry required':'Ingresá un vencimiento válido. Los alimentos no pueden ingresar vencidos.','Invalid stock minimum':'Revisá el mínimo de stock.','Insufficient lot stock':'La cantidad supera las existencias del lote.','Invalid receipt':'Revisá los datos del ingreso.','Invalid waste':'Ingresá una cantidad y motivo válidos.','Invalid item':'El artículo no está activo.','Invalid catalog item':'Revisá los datos del artículo.','Invalid sale format':'Revisá el peso, sabores y precio.','Invalid retail item':'Seleccioná un artículo de reventa activo.','Deactivate linked formats first':'Desactivá primero los formatos vinculados.','Item kind and unit are immutable':'El tipo y la unidad no pueden modificarse.','Format structure is immutable':'Creá un nuevo formato para modificar peso o cantidad de sabores.','Payments do not match sale':'El precio cambió o el pago no coincide. Revisá la operación.','Insufficient stock for reserved flavors':'Stock insuficiente para el pedido.','Insufficient unexpired stock':'Stock disponible insuficiente.','Cash session not open':'La caja está cerrada.','Already delivered':'El pedido ya fue entregado.','Choose flavors before preparation':'Asigná primero todos los sabores.','Idempotency conflict':'La solicitud no coincide con la operación original.','Ticket not found':'Ticket no encontrado.','Invalid transition':'El pedido no admite ese cambio de estado.'};
  if(messages[e.message])return json({error:messages[e.message]},409);
  if(e.code==='23505')return json({error:'La operación ya existe o la caja está abierta.'},409);
  if(e.code==='P0001'||e.code==='23514'||e.code==='22P02')return json({error:'Operación rechazada por las reglas del sistema.'},409);
@@ -16,12 +16,20 @@ function failure(e){
 }
 export async function GET(req){
  try{return json(await withActor(async(db,s)=>{
+ if(new URL(req.url).searchParams.get('view')==='physical'){
+ allow(s,['owner','manager']);
+ const q=new URL(req.url).searchParams;
+ const day=(await db.query("SELECT (now() AT TIME ZONE $1)::date::text AS day",[s.timezone])).rows[0].day;
+ const date=q.get('date')||day;
+ if(!/^\d{4}-\d{2}-\d{2}$/.test(date))throw new ApiError(400,'Fecha inválida.');
+ return (await db.query('SELECT chegelato_private.physical_snapshot($1,$2,$3::date) AS result',[s.org_id,s.branch_id,date])).rows[0].result;
+ }
  if(new URL(req.url).searchParams.get('view')==='ticket'){
  allow(s,counterRoles);
  const value=(new URL(req.url).searchParams.get('q')||'').trim().toLowerCase();
  const args=[s.org_id,s.branch_id],isToken=UUID.test(value);
  if(!isToken&&!/^[0-9]{1,15}$/.test(value))throw new ApiError(400,'Ingresá el número de pedido o su QR.');
- const result=await db.query("SELECT id,order_number,business_date,scan_token,payload,state,issued_at,delivered_at FROM public.preparation_tickets WHERE org_id=$1 AND branch_id=$2 AND "+(isToken?"scan_token=$3::uuid":"order_number=$3::bigint AND business_date=(now() AT TIME ZONE $4)::date"),isToken?[...args,value]:[...args,value,s.timezone]);
+ const result=await db.query("SELECT id,order_number,business_date,scan_token,payload,state,issued_at,delivered_at,physical_checked_at FROM public.preparation_tickets WHERE org_id=$1 AND branch_id=$2 AND "+(isToken?"scan_token=$3::uuid":"order_number=$3::bigint AND business_date=(now() AT TIME ZONE $4)::date"),isToken?[...args,value]:[...args,value,s.timezone]);
  if(result.rows.length!==1)throw new ApiError(404,'Pedido no encontrado. Para pedidos de días anteriores, usá el QR.');
  return {ticket:result.rows[0]};
  }
@@ -70,9 +78,9 @@ export async function GET(req){
  }
  if(counterRoles.includes(s.role)){
  data.flavors=(await db.query("SELECT id,name FROM public.items WHERE org_id=$1 AND kind='flavor' AND active ORDER BY name",[s.org_id])).rows;
- data.tickets=(await db.query("SELECT id,order_number,business_date,scan_token,payload,state,issued_at,delivered_at FROM public.preparation_tickets WHERE org_id=$1 AND branch_id=$2 AND (state IN ('pending','preparing') OR issued_at>now()-interval '24 hours') ORDER BY CASE state WHEN 'pending' THEN 0 WHEN 'preparing' THEN 1 ELSE 2 END,issued_at LIMIT 200",a)).rows;
+ data.tickets=(await db.query("SELECT id,order_number,business_date,scan_token,payload,state,issued_at,delivered_at,physical_checked_at FROM public.preparation_tickets WHERE org_id=$1 AND branch_id=$2 AND (state IN ('pending','preparing') OR issued_at>now()-interval '24 hours') ORDER BY CASE state WHEN 'pending' THEN 0 WHEN 'preparing' THEN 1 ELSE 2 END,issued_at LIMIT 200",a)).rows;
  }else if(cashRoles.includes(s.role)){
- data.tickets=(await db.query("SELECT id,order_number,business_date,scan_token,payload,state,issued_at FROM public.preparation_tickets WHERE org_id=$1 AND branch_id=$2 AND issued_at>now()-interval '24 hours' ORDER BY issued_at DESC LIMIT 100",a)).rows;
+ data.tickets=(await db.query("SELECT id,order_number,business_date,scan_token,payload,state,issued_at,physical_checked_at FROM public.preparation_tickets WHERE org_id=$1 AND branch_id=$2 AND issued_at>now()-interval '24 hours' ORDER BY issued_at DESC LIMIT 100",a)).rows;
  }
  if(['owner','manager'].includes(s.role)){
  data.catalogItems=(await db.query("SELECT id,sku,name,kind,base_unit,barcode,active FROM public.items WHERE org_id=$1 ORDER BY kind,name",[s.org_id])).rows;
@@ -93,6 +101,20 @@ export async function POST(req){
  const a=[s.org_id,s.branch_id];let row;
  async function call(sql,args){return (await db.query(sql,args)).rows[0]?.result}
  switch(p.action){
+ case 'physical-audit':
+ case 'physical-stock':{
+  allow(s,['owner','manager']);
+  if(typeof p.date!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(p.date))throw new ApiError(400,'Fecha inválida.');
+  if(p.action==='physical-audit'){
+   if(!Array.isArray(p.numbers)||p.numbers.length<1||p.numbers.length>1000)throw new ApiError(400,'Ingresá entre 1 y 1000 números.');
+   const numbers=p.numbers.map(n=>integer(n,1)).sort((a,b)=>a-b);
+   if(new Set(numbers).size!==numbers.length)throw new ApiError(400,'Hay números repetidos.');
+   return {id:await call('SELECT chegelato_private.physical_reconcile($1,$2,$3,$4::date,$5::jsonb) AS result',[...a,uuid(p.id),p.date,JSON.stringify(numbers)])};
+  }
+  if(!Array.isArray(p.inputs)||p.inputs.length<1||p.inputs.length>100)throw new ApiError(400,'Ingresá los sabores consumidos.');
+  const inputs=p.inputs.map(x=>({item_id:uuid(x.item_id),quantity:integer(x.quantity,1)})).sort((a,b)=>a.item_id.localeCompare(b.item_id));
+  return {id:await call('SELECT chegelato_private.settle_physical_stock($1,$2,$3,$4::date,$5::jsonb) AS result',[...a,uuid(p.id),p.date,JSON.stringify(inputs)])};
+ }
  case 'finance-record':{
   allow(s,['owner','manager']);
   if(typeof p.reason!=='string'||!p.reason.trim()||p.reason.trim().length>500||!['expense','deposit','withdrawal'].includes(p.kind)||!['cash','card','transfer','qr','other'].includes(p.method)||!['electricity','rent','payroll','maintenance','services','taxes','fees','other','cash_transfer'].includes(p.category))throw new ApiError(400,'Revisá los datos del movimiento.');
@@ -162,7 +184,7 @@ export async function POST(req){
   allow(s,cashRoles);
   if(!Array.isArray(p.lines)||!Array.isArray(p.payments))throw new ApiError(400,'Pedido inválido');
   row=await call('SELECT chegelato_private.confirm_sale($1,$2,$3,$4,$5::jsonb,$6::jsonb) AS result',[...a,uuid(p.session),uuid(p.key),JSON.stringify(p.lines),JSON.stringify(p.payments)]);
-  return {sale_id:row,ticket:(await db.query('SELECT id,order_number,business_date,scan_token,payload,state,issued_at FROM public.preparation_tickets WHERE org_id=$1 AND branch_id=$2 AND sale_id=$3',[...a,row])).rows[0]};
+  return {sale_id:row,ticket:(await db.query('SELECT id,order_number,business_date,scan_token,payload,state,issued_at,physical_checked_at FROM public.preparation_tickets WHERE org_id=$1 AND branch_id=$2 AND sale_id=$3',[...a,row])).rows[0]};
  case 'print':allow(s,cashRoles);return {ticket:await call('SELECT chegelato_private.request_ticket_print($1,$2,$3,$4) AS result',[...a,uuid(p.ticket),uuid(p.key)])};
  case 'assign':allow(s,counterRoles);if(!Array.isArray(p.flavors))throw new ApiError(400,'Sabores inválidos');return {result:await call('SELECT chegelato_private.assign_ticket_flavors($1,$2,$3,$4,$5::jsonb,$6) AS result',[...a,uuid(p.token),uuid(p.line),JSON.stringify(p.flavors),uuid(p.key)])};
  case 'advance':allow(s,counterRoles);if(!['preparing','delivered'].includes(p.state))throw new ApiError(400,'Estado inválido');return {result:await call('SELECT chegelato_private.advance_ticket($1,$2,$3,$4,$5) AS result',[...a,uuid(p.token),p.state,uuid(p.key)])};
