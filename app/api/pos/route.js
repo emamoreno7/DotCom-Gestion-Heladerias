@@ -8,7 +8,7 @@ const json=(v,status=200)=>Response.json(v,{status,headers:{'Cache-Control':'no-
 function failure(e){
  if(e instanceof ApiError)return json({error:e.message},e.status);
  if(e.code==='42501')return json({error:'Operación no autorizada'},403);
- const messages={'Insufficient ingredient stock':'No hay suficiente stock de ingredientes vigente.','Missing cost for consumed lot':'Un lote de ingrediente no tiene costo registrado.','Valid output expiry required':'Ingresá un vencimiento válido del helado terminado.','Invalid output flavor':'El sabor debe estar activo.','Invalid ingredient':'El ingrediente debe estar activo.','Invalid actual input':'Revisá las cantidades consumidas.','Input list must match recipe':'Los ingredientes deben coincidir con la receta.','Recipe not found':'Receta no encontrada.','Invalid recipe':'Revisá los datos de la receta.','Valid stock expiry required':'Ingresá un vencimiento válido. Los alimentos no pueden ingresar vencidos.','Invalid stock minimum':'Revisá el mínimo de stock.','Insufficient lot stock':'La cantidad supera las existencias del lote.','Invalid receipt':'Revisá los datos del ingreso.','Invalid waste':'Ingresá una cantidad y motivo válidos.','Invalid item':'El artículo no está activo.','Invalid catalog item':'Revisá los datos del artículo.','Invalid sale format':'Revisá el peso, sabores y precio.','Invalid retail item':'Seleccioná un artículo de reventa activo.','Deactivate linked formats first':'Desactivá primero los formatos vinculados.','Item kind and unit are immutable':'El tipo y la unidad no pueden modificarse.','Format structure is immutable':'Creá un nuevo formato para modificar peso o cantidad de sabores.','Payments do not match sale':'El precio cambió o el pago no coincide. Revisá la operación.','Insufficient stock for reserved flavors':'Stock insuficiente para el pedido.','Insufficient unexpired stock':'Stock disponible insuficiente.','Cash session not open':'La caja está cerrada.','Already delivered':'El pedido ya fue entregado.','Choose flavors before preparation':'Asigná primero todos los sabores.','Idempotency conflict':'La solicitud no coincide con la operación original.','Ticket not found':'Ticket no encontrado.','Invalid transition':'El pedido no admite ese cambio de estado.'};
+ const messages={'Receipt exceeds order':'La cantidad recibida supera el saldo del pedido.','Expired purchase lot':'No se puede ingresar un lote vencido.','Food lot expiry required':'El lote de alimento requiere vencimiento.','Order not receivable':'La orden ya no admite recepciones.','Order already completed':'La orden ya está completada.','Invalid supplier':'Revisá el proveedor.','Closure reason required':'Indicá un motivo para cerrar el saldo.','Item not ordered':'El artículo no pertenece a esta orden.','Insufficient ingredient stock':'No hay suficiente stock de ingredientes vigente.','Missing cost for consumed lot':'Un lote de ingrediente no tiene costo registrado.','Valid output expiry required':'Ingresá un vencimiento válido del helado terminado.','Invalid output flavor':'El sabor debe estar activo.','Invalid ingredient':'El ingrediente debe estar activo.','Invalid actual input':'Revisá las cantidades consumidas.','Input list must match recipe':'Los ingredientes deben coincidir con la receta.','Recipe not found':'Receta no encontrada.','Invalid recipe':'Revisá los datos de la receta.','Valid stock expiry required':'Ingresá un vencimiento válido. Los alimentos no pueden ingresar vencidos.','Invalid stock minimum':'Revisá el mínimo de stock.','Insufficient lot stock':'La cantidad supera las existencias del lote.','Invalid receipt':'Revisá los datos del ingreso.','Invalid waste':'Ingresá una cantidad y motivo válidos.','Invalid item':'El artículo no está activo.','Invalid catalog item':'Revisá los datos del artículo.','Invalid sale format':'Revisá el peso, sabores y precio.','Invalid retail item':'Seleccioná un artículo de reventa activo.','Deactivate linked formats first':'Desactivá primero los formatos vinculados.','Item kind and unit are immutable':'El tipo y la unidad no pueden modificarse.','Format structure is immutable':'Creá un nuevo formato para modificar peso o cantidad de sabores.','Payments do not match sale':'El precio cambió o el pago no coincide. Revisá la operación.','Insufficient stock for reserved flavors':'Stock insuficiente para el pedido.','Insufficient unexpired stock':'Stock disponible insuficiente.','Cash session not open':'La caja está cerrada.','Already delivered':'El pedido ya fue entregado.','Choose flavors before preparation':'Asigná primero todos los sabores.','Idempotency conflict':'La solicitud no coincide con la operación original.','Ticket not found':'Ticket no encontrado.','Invalid transition':'El pedido no admite ese cambio de estado.'};
  if(messages[e.message])return json({error:messages[e.message]},409);
  if(e.code==='23505')return json({error:'La operación ya existe o la caja está abierta.'},409);
  if(e.code==='P0001'||e.code==='23514'||e.code==='22P02')return json({error:'Operación rechazada por las reglas del sistema.'},409);
@@ -16,6 +16,17 @@ function failure(e){
 }
 export async function GET(req){
  try{return json(await withActor(async(db,s)=>{
+ if(new URL(req.url).searchParams.get('view')==='purchases'){
+ allow(s,['owner','manager']);
+ const args=[s.org_id,s.branch_id];
+ const day=(await db.query("SELECT (now() AT TIME ZONE $1)::date::text AS day",[s.timezone])).rows[0].day;
+ const suppliers=(await db.query("SELECT id,name,tax_id,contact_name,phone,email,active FROM public.suppliers WHERE org_id=$1 ORDER BY name",[s.org_id])).rows;
+ const items=(await db.query("SELECT id,name,kind,base_unit,active FROM public.items WHERE org_id=$1 ORDER BY name",[s.org_id])).rows;
+ const orders=(await db.query("SELECT p.id,p.order_number,p.status,p.expected_on::text,p.created_at,p.close_reason,s.name AS supplier,COALESCE((SELECT jsonb_agg(jsonb_build_object('item_id',l.item_id,'name',l.item_name,'unit',l.base_unit,'ordered',l.ordered_qty,'received',l.received_qty,'ordered_cost',l.ordered_cost_minor,'received_cost',l.received_cost_minor) ORDER BY l.item_name) FROM public.purchase_order_lines l WHERE (l.org_id,l.branch_id,l.order_id)=(p.org_id,p.branch_id,p.id)),'[]'::jsonb) AS lines FROM public.purchase_orders p JOIN public.suppliers s ON (s.org_id,s.id)=(p.org_id,p.supplier_id) WHERE p.org_id=$1 AND p.branch_id=$2 AND (p.status IN ('open','partial') OR p.created_at>=now()-interval '90 days') ORDER BY CASE WHEN p.status IN ('open','partial') THEN 0 ELSE 1 END,p.created_at DESC",args)).rows;
+ const receipts=(await db.query("SELECT r.id,r.order_id,r.document_ref,r.received_at,p.order_number,COALESCE((SELECT jsonb_agg(jsonb_build_object('name',l.item_name,'unit',l.base_unit,'quantity',x.quantity,'cost',x.cost_minor,'supplier_lot',x.supplier_lot_code,'expires_on',sl.expires_on) ORDER BY l.item_name,x.lot_id) FROM public.purchase_receipt_lines x JOIN public.purchase_order_lines l ON (l.org_id,l.branch_id,l.order_id,l.item_id)=(x.org_id,x.branch_id,x.order_id,x.item_id) JOIN public.stock_lots sl ON (sl.org_id,sl.branch_id,sl.item_id,sl.id)=(x.org_id,x.branch_id,x.item_id,x.lot_id) WHERE (x.org_id,x.branch_id,x.receipt_id)=(r.org_id,r.branch_id,r.id)),'[]'::jsonb) AS lines FROM public.purchase_receipts r JOIN public.purchase_orders p ON (p.org_id,p.branch_id,p.id)=(r.org_id,r.branch_id,r.order_id) WHERE r.org_id=$1 AND r.branch_id=$2 ORDER BY r.received_at DESC LIMIT 100",args)).rows;
+ const summary=(await db.query("SELECT chegelato_private.purchase_summary($1,$2) AS result",args)).rows[0].result;
+ return {day,suppliers,items,orders,receipts,summary};
+ }
  if(new URL(req.url).searchParams.get('view')==='production'){
  allow(s,['owner','manager','production']);
  const args=[s.org_id,s.branch_id],admin=['owner','manager'].includes(s.role);
@@ -61,6 +72,24 @@ export async function POST(req){
  const a=[s.org_id,s.branch_id];let row;
  async function call(sql,args){return (await db.query(sql,args)).rows[0]?.result}
  switch(p.action){
+ case 'supplier-create':
+ case 'purchase-open':
+ case 'purchase-receive':
+ case 'purchase-close':{
+  allow(s,['owner','manager']);
+  const str=(v,max,required=false)=>{if(v==null&&!required)return null;if(typeof v!=='string'||v.trim().length>max||(required&&!v.trim()))throw new ApiError(400,'Revisá los campos de compras.');return v.trim()||null};
+  const date=v=>{if(v==null||v==='')return null;if(typeof v!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(v))throw new ApiError(400,'Fecha inválida');return v};
+  if(p.action==='supplier-create')return {id:await call('SELECT chegelato_private.create_supplier($1,$2,$3,$4,$5,$6,$7) AS result',[s.org_id,uuid(p.id),str(p.name,160,true),str(p.taxId,40),str(p.contact,120),str(p.phone,80),str(p.email,160)])};
+  if(p.action==='purchase-close')return {state:await call('SELECT chegelato_private.close_purchase_balance($1,$2,$3,$4,$5) AS result',[...a,uuid(p.order),str(p.reason,500,true),uuid(p.key)])};
+  if(!Array.isArray(p.lines)||p.lines.length<1||p.lines.length>200)throw new ApiError(400,'Ingresá los artículos.');
+  if(p.action==='purchase-open'){
+   const lines=p.lines.map(x=>({item_id:uuid(x.item_id),quantity:integer(x.quantity,1),total_cost_minor:integer(x.total_cost_minor)}));
+   if(new Set(lines.map(x=>x.item_id)).size!==lines.length)throw new ApiError(400,'No repitas artículos en la orden.');
+   return {id:await call('SELECT chegelato_private.open_purchase_order($1,$2,$3,$4,$5::date,$6::jsonb) AS result',[...a,uuid(p.id),uuid(p.supplier),date(p.expected),JSON.stringify(lines)])};
+  }
+  const lines=p.lines.map(x=>({item_id:uuid(x.item_id),lot_id:uuid(x.lot_id),quantity:integer(x.quantity,1),supplier_lot_code:str(x.supplier_lot_code,120,true),expires_on:date(x.expires_on)}));
+  return {id:await call('SELECT chegelato_private.receive_purchase($1,$2,$3,$4,$5,$6::jsonb) AS result',[...a,uuid(p.order),uuid(p.id),str(p.document,160,true),JSON.stringify(lines)])};
+ }
  case 'recipe-create':
  case 'production-complete':{
   const recipe=p.action==='recipe-create';
