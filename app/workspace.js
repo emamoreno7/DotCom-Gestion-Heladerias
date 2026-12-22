@@ -15,9 +15,35 @@ async function request(body){
 }
 function Brand(){return <div className="brand"><span className="brand-mark">cg<span>!</span></span><div><strong>Che Gelato!</strong><small>ByDotCom</small></div></div>}
 function Login({onLogin}){
- const [email,setEmail]=useState(''),[password,setPassword]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState('');
- async function submit(e){e.preventDefault();setBusy(true);setError('');try{const r=await auth.signIn.email({email,password});if(r.error)throw Error('No pudimos iniciar sesión. Verificá tus datos.');await onLogin()}catch(e){setError(e.message)}finally{setBusy(false)}}
- return <div className="login"><section className="login-panel"><Brand/><div className="eyebrow">GESTIÓN DE HELADERÍA</div><h1>Bienvenido.</h1><p>Tu heladería, en un solo lugar.</p><form onSubmit={submit}><label>Correo electrónico<input type="email" autoComplete="username" value={email} onChange={e=>setEmail(e.target.value)} required/></label><label>Contraseña<input type="password" autoComplete="current-password" value={password} onChange={e=>setPassword(e.target.value)} required/></label>{error&&<p role="alert" className="error">{error}</p>}<button className="primary" disabled={busy}>{busy?'Ingresando…':'Ingresar'}</button></form></section><div className="login-art"><span>El sabor de<br/>hacerlo simple.</span><i>Che Gelato!</i></div></div>
+ const canRegister=process.env.NEXT_PUBLIC_PILOT_SIGNUP==='1';
+ const [email,setEmail]=useState(''),[password,setPassword]=useState(''),[name,setName]=useState(''),[mode,setMode]=useState('login'),[otp,setOtp]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
+ const address=()=>email.trim();
+ async function sendCode(){
+  const r=await auth.emailOtp.sendVerificationOtp({email:address(),type:'email-verification'});
+  if(r.error)throw Error('No se pudo enviar el código. Intentá nuevamente.');
+  setMode('verify');setNotice('Revisá tu correo para encontrar el código.');
+ }
+ async function submit(e){
+  e.preventDefault();setBusy(true);setError('');setNotice('');
+  try{
+   if(mode==='register'&&canRegister){
+    const r=await auth.signUp.email({name:name.trim(),email:address(),password});
+    if(r.error)throw Error('No pudimos registrar la cuenta. Verificá tus datos.');
+    setMode('verify');setPassword('');setNotice('Ingresá el código que recibiste por correo.');
+   }else if(mode==='verify'){
+    const r=await auth.emailOtp.verifyEmail({email:address(),otp:otp.trim()});
+    if(r.error)throw Error('Código inválido o vencido.');
+    setMode('login');setOtp('');setNotice('Correo verificado. Ingresá con tu contraseña. El administrador debe habilitar tu acceso.');
+   }else{
+    const r=await auth.signIn.email({email:address(),password});
+    if(r.error)throw Error('No pudimos iniciar sesión. Verificá tus datos y confirmá tu correo.');
+    await onLogin();
+   }
+  }catch(e){setError(e.message)}finally{setBusy(false)}
+ }
+ async function resend(){setBusy(true);setError('');try{await sendCode()}catch(e){setError(e.message)}finally{setBusy(false)}}
+ function change(next){setMode(next);setError('');setNotice('');setPassword('');setOtp('')}
+ return <div className="login"><section className="login-panel"><Brand/><div className="eyebrow">GESTIÓN DE HELADERÍA</div><h1>{mode==='register'?'Crear cuenta.':mode==='verify'?'Verificá tu correo.':'Bienvenido.'}</h1><p>Tu heladería, en un solo lugar.</p><form onSubmit={submit}>{mode==='register'&&<label>Nombre<input autoComplete="name" value={name} onChange={e=>setName(e.target.value)} required/></label>}<label>Correo electrónico<input type="email" autoComplete="username" value={email} onChange={e=>setEmail(e.target.value)} required/></label>{mode==='verify'?<label>Código de verificación<input inputMode="numeric" autoComplete="one-time-code" value={otp} onChange={e=>setOtp(e.target.value)} required/></label>:<label>Contraseña<input type="password" autoComplete={mode==='register'?'new-password':'current-password'} minLength={mode==='register'?12:undefined} value={password} onChange={e=>setPassword(e.target.value)} required/></label>}{error&&<p role="alert" className="error">{error}</p>}{notice&&<p role="status">{notice}</p>}<button className="primary" disabled={busy}>{busy?'Procesando…':mode==='register'?'Crear cuenta':mode==='verify'?'Verificar':'Ingresar'}</button>{mode==='verify'&&<button type="button" disabled={busy||!email} onClick={resend}>Reenviar código</button>}{mode==='login'&&canRegister&&<button type="button" disabled={busy} onClick={()=>change('register')}>Registrar cuenta piloto</button>}{mode==='login'&&<button type="button" disabled={busy} onClick={()=>change('verify')}>Verificar correo</button>}{mode!=='login'&&<button type="button" disabled={busy} onClick={()=>change('login')}>Volver a ingresar</button>}</form></section><div className="login-art"><span>El sabor de<br/>hacerlo simple.</span><i>Che Gelato!</i></div></div>
 }
 function Ticket({ticket,onClose,onReprint,busy}){
  const [qr,setQr]=useState(''),[error,setError]=useState(''),[width,setWidth]=useState('80');
