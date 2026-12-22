@@ -1,5 +1,5 @@
 import {withActor,ApiError} from '../../../lib/db';
-import {uuid,integer} from '../../../lib/pos-core.mjs';
+import {uuid,integer,UUID} from '../../../lib/pos-core.mjs';
 export const runtime='nodejs';
 export const dynamic='force-dynamic';
 const cashRoles=['owner','manager','cashier'],counterRoles=['owner','manager','production','counter'];
@@ -16,6 +16,15 @@ function failure(e){
 }
 export async function GET(req){
  try{return json(await withActor(async(db,s)=>{
+ if(new URL(req.url).searchParams.get('view')==='ticket'){
+ allow(s,counterRoles);
+ const value=(new URL(req.url).searchParams.get('q')||'').trim().toLowerCase();
+ const args=[s.org_id,s.branch_id],isToken=UUID.test(value);
+ if(!isToken&&!/^[0-9]{1,15}$/.test(value))throw new ApiError(400,'Ingresá el número de pedido o su QR.');
+ const result=await db.query("SELECT id,order_number,business_date,scan_token,payload,state,issued_at,delivered_at FROM public.preparation_tickets WHERE org_id=$1 AND branch_id=$2 AND "+(isToken?"scan_token=$3::uuid":"order_number=$3::bigint AND business_date=(now() AT TIME ZONE $4)::date"),isToken?[...args,value]:[...args,value,s.timezone]);
+ if(result.rows.length!==1)throw new ApiError(404,'Pedido no encontrado. Para pedidos de días anteriores, usá el QR.');
+ return {ticket:result.rows[0]};
+ }
  if(new URL(req.url).searchParams.get('view')==='finance'){
  allow(s,['owner','manager']);
  const q=new URL(req.url).searchParams;
