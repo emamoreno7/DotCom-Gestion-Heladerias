@@ -4,3 +4,6 @@ node_modules/
 !.env.example
 .vercel/
 coverage/
+
+public/brand/pwa-*.png
+public/brand/apple-touch-icon.png

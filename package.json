@@ -1,6 +1,6 @@
 {
   "name": "che-gelato",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -8,9 +8,10 @@
   },
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
+    "build": "npm run icons && next build",
     "start": "next start",
-    "test": "node --test tests/*.test.mjs"
+    "test": "node --test tests/*.test.mjs",
+    "icons": "node scripts/pwa-icons.mjs"
   },
   "dependencies": {
     "@neon/auth": "latest",
@@ -19,6 +20,7 @@
     "react-dom": "19.3.1",
     "pg": "^8.16.3",
     "qrcode": "1.5.4",
-    "jsqr": "1.4.0"
+    "jsqr": "1.4.0",
+    "sharp": "0.34.5"
   }
 }

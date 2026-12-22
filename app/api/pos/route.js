@@ -16,6 +16,16 @@ function failure(e){
 }
 export async function GET(req){
  try{return json(await withActor(async(db,s)=>{
+ if(new URL(req.url).searchParams.get('view')==='sales-export'){
+ allow(s,['owner','manager']);
+ const q=new URL(req.url).searchParams,from=q.get('from'),to=q.get('to');
+ if(!/^\d{4}-\d{2}-\d{2}$/.test(from||'')||!/^\d{4}-\d{2}-\d{2}$/.test(to||''))throw new ApiError(400,'Período inválido.');
+ const check=(await db.query("SELECT ($2::date-$1::date) BETWEEN 0 AND 365 AND $2::date<=(now() AT TIME ZONE $3)::date valid",[from,to,s.timezone])).rows[0].valid;
+ if(!check)throw new ApiError(400,'Seleccioná hasta 366 días, sin fechas futuras.');
+ const rows=(await db.query("SELECT t.business_date::text,t.order_number,s.status,s.total_minor,t.physical_checked_at IS NOT NULL checked,COALESCE(sum(p.amount_minor) FILTER(WHERE p.method='cash'),0) cash_minor,COALESCE(sum(p.amount_minor) FILTER(WHERE p.method='card'),0) card_minor,COALESCE(sum(p.amount_minor) FILTER(WHERE p.method='transfer'),0) transfer_minor,COALESCE(sum(p.amount_minor) FILTER(WHERE p.method='qr'),0) qr_minor,COALESCE(sum(p.amount_minor) FILTER(WHERE p.method='other'),0) other_minor FROM public.sales s JOIN public.preparation_tickets t ON (t.org_id,t.branch_id,t.sale_id)=(s.org_id,s.branch_id,s.id) LEFT JOIN public.payments p ON (p.org_id,p.branch_id,p.sale_id)=(s.org_id,s.branch_id,s.id) WHERE s.org_id=$1 AND s.branch_id=$2 AND t.business_date BETWEEN $3::date AND $4::date AND s.status IN ('confirmed','voided') GROUP BY t.business_date,t.order_number,s.status,s.total_minor,t.physical_checked_at ORDER BY t.business_date,t.order_number LIMIT 10001",[s.org_id,s.branch_id,from,to])).rows;
+ if(rows.length>10000)throw new ApiError(413,'Más de 10.000 ventas. Elegí un período más corto.');
+ return {sales:rows};
+ }
  if(new URL(req.url).searchParams.get('view')==='physical'){
  allow(s,['owner','manager']);
  const q=new URL(req.url).searchParams;

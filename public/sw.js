@@ -1,0 +1,4 @@
+// No caching of sales, session, authentication or other commercial records.
+self.addEventListener('install',()=>self.skipWaiting());
+self.addEventListener('activate',event=>event.waitUntil(self.clients.claim()));
+self.addEventListener('fetch',event=>{const r=event.request;if(r.method!=='GET'||r.mode!=='navigate'||new URL(r.url).origin!==self.location.origin)return;event.respondWith(fetch(r).catch(()=>new Response('<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Che Gelato! sin conexión</title><body style="font:16px system-ui;background:#f6f2e9;color:#123d2e;padding:32px"><h1>Sin conexión</h1><p>Che Gelato! necesita Internet para operar. No se registró ninguna venta sin conexión.</p><a href="/">Reintentar</a></body></html>',{status:503,headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'}})))});
