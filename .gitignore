@@ -1,0 +1,9 @@
+node_modules/
+.next/
+.env*
+!.env.example
+.vercel/
+coverage/
+
+public/brand/pwa-*.png
+public/brand/apple-touch-icon.png
